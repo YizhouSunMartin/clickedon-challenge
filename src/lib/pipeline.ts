@@ -28,21 +28,38 @@ const MAX_REVISIONS = 3;
 export async function generate(input: GenerateInput): Promise<GenerateResult> {
   const state: MockState = { calls: 0 };
 
-  // The model call can fail transiently (rate limits) or return a truncated
-  // stream. Right now a single hiccup takes down the whole run.
-  const text = await mockStream(input.behavior, state);
-  extractJson(text);
+  let extracted = false;
 
-  // Revise until the draft passes review.
-  let attempt = 0;
-  while (!input.reviewPasses(attempt) && attempt < 50) {
-    attempt += 1;
+  for (let attempt = 0; attempt < MAX_REVISIONS; attempt += 1) {
+    try {
+      const text = await mockStream(input.behavior, state);
+      extractJson(text);
+      extracted = true;
+      break;
+    } catch {
+      // Retry transient failures such as 429 errors or truncated streams.
+    }
   }
 
-  // Kick off the next stage and return.
-  void input.advanceToNextStage().catch(() => {
-    /* ignored */
-  });
+  if (!extracted) {
+    return { status: "error", attempts: MAX_REVISIONS };
+  }
+
+  let attempt = 0;
+
+  while (!input.reviewPasses(attempt)) {
+    attempt += 1;
+
+    if (attempt >= MAX_REVISIONS) {
+      return { status: "error", attempts: attempt };
+    }
+  }
+
+  try {
+    await input.advanceToNextStage();
+  } catch {
+    return { status: "error", attempts: attempt };
+  }
 
   return { status: "ok", attempts: attempt };
 }
